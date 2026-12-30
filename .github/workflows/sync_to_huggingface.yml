@@ -15,7 +15,21 @@ jobs:
         with:
           fetch-depth: 0
           lfs: true
-          
+
+      # A renamed Space keeps redirecting its old address, so a force-push here
+      # can overwrite a different Space. Only push if the name is an exact match.
+      - name: Check the target Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $HF_TOKEN" \
+            https://huggingface.co/api/spaces/infinityoverpi/options-tracker-demo)
+          if [ "$status" != "200" ]; then
+            echo "::error::Space options-tracker-demo was not found under that exact name (HTTP $status). Create it first; not pushing."
+            exit 1
+          fi
+
       - name: Push to HF
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

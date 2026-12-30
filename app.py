@@ -3,27 +3,17 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import os
-import sqlite3
 from datetime import timedelta
 from dateutil.relativedelta import relativedelta
 
 # Import our custom modules
 from ui_components import get_custom_css, get_tooltip_html, format_currency, render_metric
-from api_client import get_spy_return, DB_PATH, HAS_YFINANCE
+from demo_data import generate_demo_data
 
 # -------------------------------------------------------------------
 # CONFIGURATION & CSS STYLING
 # -------------------------------------------------------------------
-config_dir = ".streamlit"
-config_path = os.path.join(config_dir, "config.toml")
-
-if not os.path.exists(config_path):
-    os.makedirs(config_dir, exist_ok=True)
-    with open(config_path, "w") as f:
-        f.write("""[theme]\nbase="dark"\nprimaryColor="#15ace3"\nbackgroundColor="#0e1117"\nsecondaryBackgroundColor="#262730"\ntextColor="#fafafa"\nfont="sans serif"\n""")
-
-st.set_page_config(page_title="Options Desk Analytics", layout="wide", page_icon="📊")
+st.set_page_config(page_title="Options Tracker Demo", layout="wide", page_icon="📊")
 st.markdown(get_custom_css(), unsafe_allow_html=True)
 
 # -------------------------------------------------------------------
@@ -32,9 +22,11 @@ st.markdown(get_custom_css(), unsafe_allow_html=True)
 if 'anchor_date' not in st.session_state:
     st.session_state.anchor_date = pd.Timestamp.now().normalize()
 if 'current_tf' not in st.session_state:
-    st.session_state.current_tf = "YTD"
+    st.session_state.current_tf = "All Time"
 if 'end_date_cache' not in st.session_state:
     st.session_state.end_date_cache = pd.Timestamp.now().normalize()
+
+MIN_PROJECTION_DAYS = 30
 
 def step_date_window(direction, step):
     now = pd.Timestamp.now().normalize()
@@ -51,66 +43,20 @@ def step_date_window(direction, step):
 # MAIN DASHBOARD DATA LOADING SWITCHES (DEMO MODE)
 # -------------------------------------------------------------------
 
-@st.cache_data
-def generate_demo_data():
-    """Generates fake portfolio data matching the API output structures."""
-    
-    # 1. Fake Realized Trades (df_res)
-    dates = pd.date_range(start=pd.Timestamp.now() - pd.Timedelta(days=180), periods=20, freq='W')
-    res_data = {
-        'Account': ['Tastytrade - Demo Margin'] * 20,
-        'Close Date': dates,
-        'Underlying': ['SPY', 'QQQ', 'AAPL', 'TSLA', 'MSFT'] * 4,
-        'Strategy': ['Iron Condor', 'Vertical Spread', 'Covered Call', 'Short Put', 'Straddle'] * 4,
-        'Capital Risked': [1000, 500, 2000, 1500, 800] * 4,
-        'Initial Premium': [150, 80, 250, 300, 120] * 4,
-        'Gross P&L': [100, -50, 200, 150, -80] * 4,
-        'Commissions': [4.0] * 20,
-        'Other Fees': [1.5] * 20,
-    }
-    df_res = pd.DataFrame(res_data)
-    df_res['Net P&L'] = df_res['Gross P&L'] - df_res['Commissions'] - df_res['Other Fees']
-    df_res['ROI %'] = (df_res['Net P&L'] / df_res['Capital Risked']) * 100
-    df_res['Profit %'] = (df_res['Gross P&L'] / df_res['Initial Premium']) * 100
-    df_res['Days Open'] = [14, 7, 21, 30, 5] * 4
-    df_res['DTE at Open'] = [45, 30, 60, 45, 14] * 4
-    df_res['Outcome'] = df_res['Net P&L'].apply(lambda x: 'Win' if x > 0 else 'Loss')
+# Keyed on the date, so a long-running deployment rolls forward each day.
+load_demo_data = st.cache_data(generate_demo_data, max_entries=2)
 
-    # 2. Fake Open Positions (df_open)
-    open_data = {
-        'Account': ['Tastytrade - Demo Margin', 'Tastytrade - Demo Margin'],
-        'Underlying': ['AMD', 'NVDA'],
-        'Strategy': ['Short Put', 'Vertical Spread'],
-        'Open Date': [pd.Timestamp.now() - pd.Timedelta(days=5), pd.Timestamp.now() - pd.Timedelta(days=2)],
-        'Inventory': ['-1 P 150', '-1 P 800 / +1 P 790'],
-        'Floating Gross P&L': [45.0, -12.5],
-        'Fees Paid': [2.5, 5.0],
-    }
-    df_open = pd.DataFrame(open_data)
-    df_open['Floating Net P&L'] = df_open['Floating Gross P&L'] - df_open['Fees Paid']
+demo = load_demo_data(pd.Timestamp.now().normalize())
+df_res, df_open, df_deposits = demo["closed"], demo["open"], demo["deposits"]
+live_balances, maint_reqs = demo["live_balances"], demo["maintenance"]
+df_unified_db = demo["balance_history"]
 
-    # 3. Fake Deposits & Balances
-    df_deposits = pd.DataFrame({'account_id': ['Tastytrade - Demo Margin'], 'net_deposit': [50000.0]})
-    live_balances = {'Tastytrade - Demo Margin': 58432.10}
-    maint_reqs = {'Tastytrade - Demo Margin': 12500.00}
-    
-    return df_res, None, df_open, df_deposits, live_balances, maint_reqs
-
-# Load Demo Data instantly without checking for secrets
-with st.spinner("Loading Demo Data..."):
-    df_res, error, df_open, df_deposits, live_balances, maint_reqs = generate_demo_data()
-
-# Create empty databases for the demo so it doesn't crash the unified balance charts
-df_unified_db = pd.DataFrame(columns=['date', 'account_name', 'balance', 'source'])
-df_manual = pd.DataFrame(columns=['date', 'account_name', 'balance', 'source'])
-
-if error:
-    st.error(f"API Error: {error}")
-elif df_res is None or df_res.empty:
+if df_res is None or df_res.empty:
     st.warning("No realized trade history found.")
 else:
     
     st.title("Portfolio Tracker & Analytics")
+    st.caption("Public demo. Every account, trade and balance shown here is made up.")
     st.markdown("<div class='sticky-marker'></div>", unsafe_allow_html=True)
     
     sticky_container = st.container()
@@ -149,14 +95,14 @@ else:
                 time_frame = st.segmented_control(
                     "Timeframe",
                     options=["Daily", "Weekly", "Monthly", "YTD", "All Time"],
-                    default="YTD", 
+                    default="All Time", 
                     selection_mode="single",
                     label_visibility="collapsed"
                 )
             
             today_dt = pd.Timestamp.now().normalize()
             
-            if not time_frame: time_frame = "YTD"
+            if not time_frame: time_frame = "All Time"
             
             if time_frame != st.session_state.current_tf:
                 new_anchor = st.session_state.end_date_cache
@@ -186,7 +132,7 @@ else:
                 end_date = today_dt
                 step = relativedelta(years=1)
             else: 
-                start_date = df_res['Close Date'].min() if not df_res.empty else today_dt
+                start_date = df_res['Close Date'].min().normalize() if not df_res.empty else today_dt
                 end_date = today_dt
                 step = timedelta(days=0)
                 
@@ -197,9 +143,9 @@ else:
 
             disable_nav = time_frame in ["All Time", "YTD"]
             with c2:
-                st.button("◀", key="prev", disabled=disable_nav, on_click=step_date_window, args=("prev", step), use_container_width=True)
+                st.button("◀", key="prev", disabled=disable_nav, on_click=step_date_window, args=("prev", step), width='stretch')
             with c3:
-                st.button("▶", key="next", disabled=disable_nav, on_click=step_date_window, args=("next", step), use_container_width=True)
+                st.button("▶", key="next", disabled=disable_nav, on_click=step_date_window, args=("next", step), width='stretch')
             
             label = "All History" if time_frame == "All Time" else \
                     start_date.strftime('%A, %b %d') if time_frame == "Daily" else \
@@ -239,16 +185,16 @@ else:
                         if o.startswith(plat):
                             st.session_state[f"chk_{o}"] = True
                 
-                with st.popover("Select Accounts ▾", use_container_width=True):
+                with st.popover("Select Accounts ▾", width='stretch'):
                     c1, c2 = st.columns(2)
-                    c1.button("☑ Select All", on_click=set_all_checkboxes, args=(True,), use_container_width=True)
-                    c2.button("☐ Clear All", on_click=set_all_checkboxes, args=(False,), use_container_width=True)
+                    c1.button("☑ Select All", on_click=set_all_checkboxes, args=(True,), width='stretch')
+                    c2.button("☐ Clear All", on_click=set_all_checkboxes, args=(False,), width='stretch')
                     
                     platforms = sorted(list(set([o.split(" - ")[0] for o in all_display_options])))
                     if len(platforms) > 1:
                         pcols = st.columns(len(platforms))
                         for i, plat in enumerate(platforms):
-                            pcols[i].button(f"+ {plat}", on_click=select_platform, args=(plat,), key=f"btn_plat_{plat}", use_container_width=True)
+                            pcols[i].button(f"+ {plat}", on_click=select_platform, args=(plat,), key=f"btn_plat_{plat}", width='stretch')
                             
                     st.divider()
                     
@@ -264,7 +210,7 @@ else:
         
         with portfolio_container:
             st.markdown("---")
-            st.subheader("Total Portfolio Value (Live)")
+            st.subheader("Total Portfolio Value")
             
             live_portfolio_total = 0.0
             raw_breakdown = {}
@@ -365,13 +311,13 @@ else:
                 st.info("Historical growth charts will dynamically plot here as your API cache logs daily balances over time.")
 
             st.markdown("---")
-            with st.expander("📝 Manual Account Update (Voya / External)"):
+            with st.expander("📝 Manual Account Update (External)"):
                 with st.form("manual_entry_form", clear_on_submit=True):
                     col1, col2, col3, col4 = st.columns(4)
                     with col1:
                         man_date = st.date_input("Statement Date", value=pd.Timestamp.now().date())
                     with col2:
-                        man_acc = st.text_input("Account Name", placeholder="e.g. Voya - 401k")
+                        man_acc = st.text_input("Account Name", placeholder="e.g. Retirement - 401k")
                     with col3:
                         man_bal = st.number_input("Total Balance ($)", min_value=0.0, step=100.0)
                     with col4:
@@ -480,10 +426,6 @@ else:
             else:
                 pcr = 0.0
 
-            spy_pct = get_spy_return(start_date, end_date)
-            spy_sign = "+" if spy_pct >= 0 else ""
-            twr_subtext = f"vs. SPY ({spy_sign}{spy_pct:.2f}%)" if HAS_YFINANCE else "vs. SPY (Needs yfinance package)"
-
             st.markdown("---")
             
             k1, k2, k3, k4 = st.columns(4)
@@ -501,7 +443,7 @@ else:
             rop_subtext = f"{format_currency(all_time_net_total)} Net / {format_currency(principal_for_rop)} Dep"
             r1.markdown(render_metric("Return on Principal", f"{rop_all_time:.1f}%", rop_subtext, condition=rop_all_time), unsafe_allow_html=True)
             
-            r2.markdown(render_metric("Time-Weighted Return", f"{mult_growth:.2f}%", twr_subtext, condition=mult_growth), unsafe_allow_html=True)
+            r2.markdown(render_metric("Time-Weighted Return", f"{mult_growth:.2f}%", "Ignores deposits & withdrawals", condition=mult_growth), unsafe_allow_html=True)
             
             r3.markdown(render_metric("Profit Factor", pf_display, pf_subtext, condition=pf_condition), unsafe_allow_html=True)
             
@@ -513,10 +455,14 @@ else:
             m1.markdown(render_metric("Closed Trades Win Rate", f"{win_rate:.1f}%", f"{wins}W / {count-wins}L", condition=None), unsafe_allow_html=True)
             m2.markdown(render_metric("Buying Power Util (BPU)", f"{bpu_rate:.1f}%", f"{format_currency(maintenance)} Reserved", condition=None), unsafe_allow_html=True)
             
-            expected_str = f"Est: {projected_pct:.1f}% (+{format_currency(monthly_velocity)}/mo)" if monthly_velocity >= 0 else f"Est: {projected_pct:.1f}% ({format_currency(monthly_velocity)}/mo)"
-            m3.markdown(render_metric('Projected EOY P&L', format_currency(projected_eoy_profit), expected_str, condition=projected_eoy_profit), unsafe_allow_html=True)
+            if days_elapsed < MIN_PROJECTION_DAYS:
+                # A few days of January scaled to a full year is noise, not a forecast.
+                m3.markdown(render_metric('Projected EOY P&L', "—", f"Needs {MIN_PROJECTION_DAYS} days of YTD history", condition=None), unsafe_allow_html=True)
+            else:
+                expected_str = f"Est: {projected_pct:.1f}% (+{format_currency(monthly_velocity)}/mo)" if monthly_velocity >= 0 else f"Est: {projected_pct:.1f}% ({format_currency(monthly_velocity)}/mo)"
+                m3.markdown(render_metric('Projected EOY P&L', format_currency(projected_eoy_profit), expected_str, condition=projected_eoy_profit), unsafe_allow_html=True)
             
-            m4.markdown(render_metric("Account Balance", format_currency(current_balance), "Direct API Feed", condition=None), unsafe_allow_html=True)
+            m4.markdown(render_metric("Account Balance", format_currency(current_balance), "Demo Data", condition=None), unsafe_allow_html=True)
 
         with filters_container:
             st.markdown("---")

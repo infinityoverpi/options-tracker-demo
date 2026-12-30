@@ -6,5 +6,5 @@ secondaryBackgroundColor="#262730"
 textColor="#fafafa"
 font="sans serif"
 
-[layout]
-wideMode=true
+[browser]
+gatherUsageStats = false

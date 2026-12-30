@@ -76,7 +76,7 @@ def get_tooltip_html():
                     <li style="margin-bottom: 6px;"><b>Premium Capture Rate (PCR):</b> The percentage of upfront premium retained after buying back short options (only evaluates credit-opening trades).</li>
                     <li style="margin-bottom: 6px;"><b>Closed Trades Win Rate:</b> The percentage of all closed trades that resulted in a positive Net P&L.</li>
                     <li style="margin-bottom: 6px;"><b>Buying Power Util (BPU):</b> The percentage of your total account balance currently held as maintenance margin for active positions.</li>
-                    <li><b>Account Balance:</b> Your live, direct Net Liquidating Value pulled from the Tastytrade API.</li>
+                    <li><b>Account Balance:</b> Your live, direct Net Liquidating Value (made-up in this demo).</li>
                 </ul>
             </div>
         </div>
